@@ -1,0 +1,172 @@
+name: Deploy to Vercel + Route Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+  VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+
+jobs:
+  build-and-test:
+    name: Build & Type-Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          CONTACT_EMAIL: ${{ secrets.CONTACT_EMAIL }}
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          METALPRICE_API_KEY: ${{ secrets.METALPRICE_API_KEY }}
+          NEXT_PUBLIC_SITE_URL: https://aurexon.at
+
+  deploy-preview:
+    name: Deploy Preview
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    if: github.event_name == 'pull_request'
+    outputs:
+      preview_url: ${{ steps.deploy.outputs.preview_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install Vercel CLI
+        run: npm install -g vercel@latest
+
+      - name: Pull Vercel environment
+        run: vercel pull --yes --environment=preview --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Build for Vercel
+        run: vercel build --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Deploy to Vercel (preview)
+        id: deploy
+        run: |
+          URL=$(vercel deploy --prebuilt --token=${{ secrets.VERCEL_TOKEN }})
+          echo "preview_url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Run route smoke tests on preview
+        run: |
+          BASE="${{ steps.deploy.outputs.preview_url }}"
+          FAIL=0
+          check() {
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" -L "$1")
+            if [ "$CODE" = "$2" ]; then
+              echo "✓  $1  →  $CODE"
+            else
+              echo "✗  $1  →  $CODE  (expected $2)"
+              FAIL=1
+            fi
+          }
+          # Root — middleware redirects / → /de
+          check "$BASE/" "200"
+          # Locale home pages
+          check "$BASE/de" "200"
+          check "$BASE/en" "200"
+          check "$BASE/es" "200"
+          # Core pages (all 3 locales)
+          for L in de en es; do
+            check "$BASE/$L/markets"       "200"
+            check "$BASE/$L/commodities"   "200"
+            check "$BASE/$L/intelligence"  "200"
+            check "$BASE/$L/intermediation" "200"
+            check "$BASE/$L/contact"       "200"
+            check "$BASE/$L/about"         "200"
+            check "$BASE/$L/incoterms"     "200"
+          done
+          # Legal pages
+          for L in de en es; do
+            check "$BASE/$L/impressum"           "200"
+            check "$BASE/$L/datenschutz"         "200"
+            check "$BASE/$L/agb"                 "200"
+            check "$BASE/$L/haftungsausschluss"  "200"
+          done
+          # API routes
+          check "$BASE/api/health" "200"
+          # Static assets
+          check "$BASE/logo.jpg"   "200"
+          check "$BASE/favicon.ico" "200"
+          # robots + sitemap
+          check "$BASE/robots.txt"  "200"
+          check "$BASE/sitemap.xml" "200"
+          # Must NOT be 404
+          [ $FAIL -eq 0 ] || { echo "One or more routes returned 404!"; exit 1; }
+
+  deploy-production:
+    name: Deploy Production
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    outputs:
+      production_url: ${{ steps.deploy.outputs.production_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install Vercel CLI
+        run: npm install -g vercel@latest
+
+      - name: Pull Vercel environment
+        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Build for Vercel
+        run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Deploy to Vercel (production)
+        id: deploy
+        run: |
+          URL=$(vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }})
+          echo "production_url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Run production smoke tests
+        run: |
+          BASE="${{ steps.deploy.outputs.production_url }}"
+          FAIL=0
+          check() {
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" -L "$1")
+            if [ "$CODE" = "$2" ]; then
+              echo "✓  $1  →  $CODE"
+            else
+              echo "✗  $1  →  $CODE  (expected $2)"
+              FAIL=1
+            fi
+          }
+          check "$BASE/" "200"
+          for L in de en es; do
+            check "$BASE/$L" "200"
+            check "$BASE/$L/markets" "200"
+            check "$BASE/$L/contact" "200"
+            check "$BASE/$L/intermediation" "200"
+          done
+          check "$BASE/api/health" "200"
+          check "$BASE/robots.txt" "200"
+          [ $FAIL -eq 0 ] || { echo "Production smoke test FAILED — 404 detected"; exit 1; }

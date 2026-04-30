@@ -1,0 +1,28 @@
+# Dev dependencies and build cache
+node_modules
+.next
+.git
+*.log
+npm-debug.log*
+
+# Environment files — never bake secrets into the image
+.env
+.env.local
+.env.*.local
+
+# Dev/CI config
+.github
+.vscode
+coverage
+*.test.ts
+*.test.tsx
+__tests__
+
+# Docs
+README.md
+CHANGELOG.md
+
+# Build tools
+Dockerfile
+.dockerignore
+docker-compose.yml
